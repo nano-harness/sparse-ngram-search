@@ -30,6 +30,329 @@ fn sngs() -> Command {
     Command::cargo_bin("sngs").expect("sngs binary must be available")
 }
 
+fn setup_git_dir(files: &[(&str, &str)]) -> TempDir {
+    let tmp = setup_dir(files);
+    for args in [
+        vec!["init", "-q"],
+        vec!["add", "."],
+        vec![
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-q",
+            "-m",
+            "initial fixture",
+        ],
+    ] {
+        let output = std::process::Command::new("git")
+            .args(&args)
+            .current_dir(tmp.path())
+            .output()
+            .expect("run git");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    tmp
+}
+
+fn external_sngs(index_dir: &std::path::Path, via_env: bool) -> Command {
+    let mut command = sngs();
+    command.env("SNGS_NO_STATS", "1");
+    if via_env {
+        command.env("SNGS_INDEX_DIR", index_dir);
+    } else {
+        command
+            .env_remove("SNGS_INDEX_DIR")
+            .arg("--index-dir")
+            .arg(index_dir);
+    }
+    command
+}
+
+fn assert_external_index_preserves_worktree(
+    root: &std::path::Path,
+    index_dir: &std::path::Path,
+    gitignore: Option<&str>,
+) {
+    assert!(!root.join(".sngi-store").exists());
+    match gitignore {
+        Some(content) => assert_eq!(
+            fs::read(root.join(".gitignore")).unwrap(),
+            content.as_bytes()
+        ),
+        None => assert!(!root.join(".gitignore").exists()),
+    }
+    let stores: Vec<_> = fs::read_dir(index_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path().join(".sngi-store"))
+        .collect();
+    assert_eq!(stores.len(), 1);
+    assert!(stores[0].join("state.json").exists());
+    assert!(stores[0].join("head.txt").exists());
+
+    let status = std::process::Command::new("git")
+        .args(["status", "--porcelain", "--untracked-files=all"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(status.status.success());
+    assert!(
+        status.stdout.is_empty(),
+        "workspace changed: {}",
+        String::from_utf8_lossy(&status.stdout)
+    );
+}
+
+// External indexes must never create or edit repository ignore rules, whether
+// selected by the CLI or the environment, or created explicitly or by search.
+#[test]
+fn cli_external_index_init_preserves_worktree() {
+    for via_env in [false, true] {
+        for gitignore in [None, Some("# existing rules\n/build")] {
+            let mut files = vec![("source.rs", "fn external_index_marker() {}\n")];
+            if let Some(content) = gitignore {
+                files.push((".gitignore", content));
+            }
+            let tmp = setup_git_dir(&files);
+            let cache = TempDir::new().unwrap();
+            let path = tmp.path().to_str().unwrap();
+
+            for command in ["init", "init", "sync", "rebuild"] {
+                external_sngs(cache.path(), via_env)
+                    .args([command, "--path", path])
+                    .assert()
+                    .success();
+                assert_external_index_preserves_worktree(tmp.path(), cache.path(), gitignore);
+            }
+            for _ in 0..2 {
+                external_sngs(cache.path(), via_env)
+                    .args(["search", "external_index_marker", "-l", "--path", path])
+                    .assert()
+                    .success()
+                    .stdout("source.rs\n");
+                assert_external_index_preserves_worktree(tmp.path(), cache.path(), gitignore);
+            }
+        }
+    }
+}
+
+#[test]
+fn cli_external_index_auto_init_preserves_worktree() {
+    for via_env in [false, true] {
+        for explicit_auto_init in [false, true] {
+            for gitignore in [None, Some("# existing rules\n/build")] {
+                let mut files = vec![("source.rs", "fn external_index_marker() {}\n")];
+                if let Some(content) = gitignore {
+                    files.push((".gitignore", content));
+                }
+                let tmp = setup_git_dir(&files);
+                let cache = TempDir::new().unwrap();
+                let mut command = external_sngs(cache.path(), via_env);
+                command.args([
+                    "search",
+                    "external_index_marker",
+                    "-l",
+                    "--path",
+                    tmp.path().to_str().unwrap(),
+                ]);
+                if explicit_auto_init {
+                    command.arg("--auto-init");
+                }
+                command
+                    .assert()
+                    .success()
+                    .stdout(predicate::str::contains("source.rs\n"));
+                assert_external_index_preserves_worktree(tmp.path(), cache.path(), gitignore);
+            }
+        }
+    }
+}
+
+#[test]
+fn cli_default_index_init_still_ignores_store() {
+    let tmp = setup_git_dir(&[
+        ("source.rs", "fn local_index_marker() {}\n"),
+        (".gitignore", "# existing rules\n/build"),
+    ]);
+    for _ in 0..2 {
+        sngs()
+            .env_remove("SNGS_INDEX_DIR")
+            .env("SNGS_NO_STATS", "1")
+            .args(["init", "--path", tmp.path().to_str().unwrap()])
+            .assert()
+            .success();
+        assert_eq!(
+            fs::read_to_string(tmp.path().join(".gitignore")).unwrap(),
+            "# existing rules\n/build\n.sngi-store/\n"
+        );
+        assert!(tmp.path().join(".sngi-store/state.json").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_non_git_sync_write_failure_preserves_index() {
+    let tmp = setup_dir(&[("source.rs", "fn preserved_index_marker() {}\n")]);
+    let cache = TempDir::new().unwrap();
+    external_sngs(cache.path(), false)
+        .args(["init", "--path", tmp.path().to_str().unwrap()])
+        .assert()
+        .success();
+    let store = fs::read_dir(cache.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join(".sngi-store");
+    let old_state = fs::read(store.join("state.json")).unwrap();
+    let old_lookup = fs::read(store.join("segments/segment_0/lookup.bin")).unwrap();
+
+    // A child-only file-size limit forces a real write failure during rebuild.
+    // No artificial failures are introduced into production code.
+    Command::new("sh")
+        .args([
+            "-c",
+            "ulimit -c 0; ulimit -f 0; exec \"$@\"",
+            "sngs-write-failure",
+        ])
+        .arg(assert_cmd::cargo::cargo_bin!("sngs"))
+        .env("SNGS_NO_STATS", "1")
+        .env_remove("SNGS_INDEX_DIR")
+        .arg("--index-dir")
+        .arg(cache.path())
+        .args(["sync", "--path", tmp.path().to_str().unwrap()])
+        .assert()
+        .failure();
+
+    assert_eq!(fs::read(store.join("state.json")).unwrap(), old_state);
+    assert_eq!(
+        fs::read(store.join("segments/segment_0/lookup.bin")).unwrap(),
+        old_lookup
+    );
+    external_sngs(cache.path(), false)
+        .args([
+            "search",
+            "preserved_index_marker",
+            "-l",
+            "--path",
+            tmp.path().to_str().unwrap(),
+        ])
+        .assert()
+        .success()
+        .stdout("source.rs\n");
+
+    // A later successful sync must recover even if the interrupted child left
+    // an unpublished segment directory behind.
+    external_sngs(cache.path(), false)
+        .args(["sync", "--path", tmp.path().to_str().unwrap()])
+        .assert()
+        .success();
+}
+
+#[test]
+fn cli_non_git_sync_replaces_complete_snapshot() {
+    let tmp = setup_dir(&[
+        ("keep.rs", "fn lifecycle_marker_old() {}\n"),
+        ("deleted.rs", "fn lifecycle_marker_deleted() {}\n"),
+        ("rename.rs", "fn lifecycle_marker_renamed() {}\n"),
+        ("ignored.rs", "fn lifecycle_marker_ignored() {}\n"),
+        ("binary.rs", "fn lifecycle_marker_binary() {}\n"),
+    ]);
+    let cache = TempDir::new().unwrap();
+    let path = tmp.path().to_str().unwrap();
+    external_sngs(cache.path(), false)
+        .args(["init", "--path", path])
+        .assert()
+        .success();
+    fs::write(tmp.path().join("keep.rs"), "fn lifecycle_marker_new() {}\n").unwrap();
+    fs::remove_file(tmp.path().join("deleted.rs")).unwrap();
+    fs::rename(tmp.path().join("rename.rs"), tmp.path().join("renamed.rs")).unwrap();
+    fs::write(tmp.path().join(".ignore"), "ignored.rs\n").unwrap();
+    fs::write(tmp.path().join("binary.rs"), b"\0lifecycle_marker_binary").unwrap();
+
+    for _ in 0..2 {
+        external_sngs(cache.path(), false)
+            .args(["sync", "--path", path])
+            .assert()
+            .success();
+        external_sngs(cache.path(), false)
+            .args(["search", "lifecycle_marker", "-l", "--path", path])
+            .assert()
+            .success()
+            .stdout("keep.rs\nrenamed.rs\n");
+        external_sngs(cache.path(), false)
+            .args(["status", "--path", path])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("Segments        : 1\n"));
+    }
+
+    for entry in fs::read_dir(tmp.path()).unwrap() {
+        fs::remove_file(entry.unwrap().path()).unwrap();
+    }
+    external_sngs(cache.path(), false)
+        .args(["sync", "--path", path])
+        .assert()
+        .success();
+    external_sngs(cache.path(), false)
+        .args(["search", "lifecycle_marker", "--json", "--path", path])
+        .assert()
+        .code(1)
+        .stdout("[]\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_external_index_searches_readonly_git_repository() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = setup_git_dir(&[
+        ("source.rs", "fn external_index_marker() {}\n"),
+        (".gitignore", "# existing rules\n/build"),
+    ]);
+    let cache = TempDir::new().unwrap();
+    let root_permissions = fs::metadata(tmp.path()).unwrap().permissions();
+    let ignore_path = tmp.path().join(".gitignore");
+    let ignore_permissions = fs::metadata(&ignore_path).unwrap().permissions();
+    fs::set_permissions(&ignore_path, fs::Permissions::from_mode(0o444)).unwrap();
+    fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o555)).unwrap();
+
+    // Restore permissions before asserting so TempDir can always clean up.
+    let output = external_sngs(cache.path(), false)
+        .args([
+            "search",
+            "external_index_marker",
+            "--auto-init",
+            "-l",
+            "--path",
+            tmp.path().to_str().unwrap(),
+        ])
+        .output();
+    fs::set_permissions(tmp.path(), root_permissions).unwrap();
+    fs::set_permissions(ignore_path, ignore_permissions).unwrap();
+
+    let output = output.unwrap();
+    assert!(
+        output.status.success(),
+        "search failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("source.rs\n"));
+    assert_external_index_preserves_worktree(
+        tmp.path(),
+        cache.path(),
+        Some("# existing rules\n/build"),
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 1. init creates index; status shows file count
 // ---------------------------------------------------------------------------
@@ -627,6 +950,54 @@ fn cli_search_auto_init_builds_missing_index() {
         .assert()
         .success()
         .stdout(predicate::str::contains("auto.rs"));
+}
+
+#[test]
+fn cli_search_auto_init_json_keeps_stdout_parseable() {
+    for (git_repo, explicit_auto_init) in [(false, true), (true, true), (true, false)] {
+        for has_match in [false, true] {
+            let files = [("source.rs", "fn json_auto_init_marker() {}\n")];
+            let tmp = if git_repo {
+                setup_git_dir(&files)
+            } else {
+                setup_dir(&files)
+            };
+            let cache = TempDir::new().unwrap();
+            let pattern = if has_match {
+                "json_auto_init_marker"
+            } else {
+                "missing_json_marker"
+            };
+            // Both the initial build and later searches must emit only JSON.
+            for first_search in [true, false] {
+                let mut command = external_sngs(cache.path(), false);
+                command.args([
+                    "search",
+                    pattern,
+                    "--json",
+                    "--path",
+                    tmp.path().to_str().unwrap(),
+                ]);
+                if explicit_auto_init {
+                    command.arg("--auto-init");
+                }
+                let assertion = command.assert().code(if has_match { 0 } else { 1 });
+                let output = assertion.get_output();
+                let parsed: serde_json::Value = serde_json::from_slice(&output.stdout)
+                    .expect("entire stdout must be valid JSON, including on the first search");
+                if has_match {
+                    assert_eq!(parsed[0]["path"], "source.rs");
+                    assert_eq!(parsed[0]["match_count"], 1);
+                } else {
+                    assert_eq!(parsed, serde_json::json!([]));
+                }
+                assert_eq!(
+                    String::from_utf8_lossy(&output.stderr).contains("building one now"),
+                    first_search
+                );
+            }
+        }
+    }
 }
 
 #[test]

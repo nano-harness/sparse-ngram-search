@@ -26,7 +26,7 @@ use rayon::prelude::*;
 use sparse_ngram_core::index::IndexBuilder;
 use sparse_ngram_core::segment::{SegmentLevel, SegmentManager};
 use sparse_ngram_core::storage::should_skip_dir;
-use sparse_ngram_core::storage::{set_external_index_base, IndexStorePaths};
+use sparse_ngram_core::storage::{set_external_index_base, IndexStorePaths, INDEX_STORE_DIR};
 use sparse_ngram_core::{default_weight_fn, file_ngram_hashes, FrequencyWeight};
 use sparse_ngram_git::GitAwareIndex;
 
@@ -243,7 +243,9 @@ fn dispatch(command: Command, timeout_secs: u64) -> Result<bool> {
     };
 
     match command {
-        Command::Init { path, no_ignore } => cmd_init(&path, no_ignore).map(|_| true),
+        Command::Init { path, no_ignore } => {
+            cmd_init(&path, no_ignore, &mut std::io::stdout()).map(|_| true)
+        }
         Command::Sync { path } => cmd_sync(&path).map(|_| true),
         Command::Search {
             pattern,
@@ -291,28 +293,32 @@ fn dispatch(command: Command, timeout_secs: u64) -> Result<bool> {
 // Commands
 // ---------------------------------------------------------------------------
 
-fn cmd_init(root: &Path, no_ignore: bool) -> Result<()> {
+fn cmd_init(root: &Path, no_ignore: bool, progress: &mut dyn std::io::Write) -> Result<()> {
     let root = root.canonicalize().context("canonicalize path")?;
     let store = IndexStorePaths::new(&root);
 
-    // T16: Auto-add .sngi-store/ to .gitignore in git repos
     if is_git_repo(&root) {
         // F10: Warn if --no-ignore is used in a git repository
         if no_ignore {
             eprintln!("warning: --no-ignore is currently a no-op for git-tracked repositories");
         }
 
-        add_to_gitignore(&root)?;
+        // Only the default workspace-local store needs an ignore entry.
+        // External indexes must also work with an unmodified, read-only repo.
+        if store.root == root.join(INDEX_STORE_DIR) {
+            add_to_gitignore(&root)?;
+        }
 
         let start = Instant::now();
         let gi = GitAwareIndex::open_or_build(&root)?;
-        println!(
+        writeln!(
+            progress,
             "Git-aware index ready at {:?} (base {}, {} segment(s)) in {:.2}s",
             store.root,
             short_commit(gi.base_commit()),
             gi.segment_count(),
             start.elapsed().as_secs_f64()
-        );
+        )?;
         return Ok(());
     }
 
@@ -325,7 +331,7 @@ fn cmd_init(root: &Path, no_ignore: bool) -> Result<()> {
         return Ok(());
     }
 
-    println!("Building index for {:?} …", root);
+    writeln!(progress, "Building index for {:?} …", root)?;
     let start = Instant::now();
 
     // Build the index using SegmentManager
@@ -336,12 +342,13 @@ fn cmd_init(root: &Path, no_ignore: bool) -> Result<()> {
     let mut mgr = SegmentManager::create(&store.root)?;
     mgr.add_segment(builder, None, SegmentLevel::L3)?;
 
-    println!(
+    writeln!(
+        progress,
         "Done: {} files, {} n-gram tokens in {:.2}s",
         mgr.segments()[0].index.file_count(),
         mgr.segments()[0].index.ngram_count(),
         start.elapsed().as_secs_f64()
-    );
+    )?;
     Ok(())
 }
 
@@ -465,25 +472,21 @@ fn cmd_sync(root: &Path) -> Result<()> {
     let start = Instant::now();
 
     // Open the store, rebuild all segments
-    let mgr = SegmentManager::open(&store.root)?;
+    let mut mgr = SegmentManager::open(&store.root)?;
 
     // For now, do a full rebuild (same as before)
     // TODO: Implement incremental sync for non-git directories
     let mut builder = IndexBuilder::with_default_weights();
     collect_files_into_builder(&root, false, &mut builder)?;
 
-    // Remove old store and create fresh one
-    drop(mgr); // Close before removing
-    std::fs::remove_dir_all(&store.root)
-        .with_context(|| format!("remove store at {:?}", store.root))?;
-
-    let mut new_mgr = SegmentManager::create(&store.root)?;
-    new_mgr.add_segment(builder, None, SegmentLevel::L3)?;
+    // Publish a complete replacement before retiring the old segments. A build
+    // or manifest write failure must leave the last valid index searchable.
+    mgr.replace_all(builder, None, SegmentLevel::L3)?;
 
     println!(
         "Done: {} files, {} n-gram tokens in {:.2}s",
-        new_mgr.segments()[0].index.file_count(),
-        new_mgr.segments()[0].index.ngram_count(),
+        mgr.segments()[0].index.file_count(),
+        mgr.segments()[0].index.ngram_count(),
         start.elapsed().as_secs_f64()
     );
     Ok(())
@@ -569,7 +572,8 @@ fn cmd_search(
     if !store.root.join("state.json").exists() {
         if auto_init || is_git_repo(&root) {
             eprintln!("no index found at {:?}; building one now …", store.root);
-            cmd_init(&root, false)?;
+            // Keep search stdout reserved for results, including first-run JSON.
+            cmd_init(&root, false, &mut std::io::stderr())?;
         } else {
             bail!(
                 "no index found at {:?}; run `sngs init` first or retry with `sngs search --auto-init ...`",

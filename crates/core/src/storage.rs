@@ -610,11 +610,8 @@ impl IndexReader {
         }
 
         let mut ids = Vec::with_capacity(len);
-        for chunk_offset in (data_offset..data_end).step_by(4) {
-            let id_bytes: [u8; 4] = self.postings_mmap[chunk_offset..chunk_offset + 4]
-                .try_into()
-                .unwrap();
-            ids.push(u32::from_le_bytes(id_bytes));
+        for chunk in self.postings_mmap[data_offset..data_end].as_chunks::<4>().0 {
+            ids.push(u32::from_le_bytes(*chunk));
         }
         Ok(ids)
     }
