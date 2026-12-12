@@ -13,6 +13,28 @@ Use it when you want to:
 - give AI agents a fast, machine-readable code search primitive;
 - run repeated literal or regex searches without rescanning every file.
 
+For a one-off search, [`rg`](https://github.com/BurntSushi/ripgrep) is a good default. `sngs` is most useful when a repository is searched repeatedly and can reuse its Git-aware index.
+
+## Quick Start
+
+Install a [prebuilt release](https://github.com/nano-harness/sparse-ngram-search/releases) or [build from source](#installation), then run:
+
+```bash
+# Build the index on the first search and return agent-friendly JSON.
+sngs search --auto-init --json "ConnectionPool"
+
+# Show matching lines with context.
+sngs search --grep -C 2 "TODO"
+```
+
+## OpenClaw Skill
+
+```bash
+clawhub install @albert-lv/sngs-helper
+```
+
+The [sngs-helper skill](https://clawhub.ai/albert-lv/sngs-helper) teaches an agent how to initialize the index, search, handle freshness, and diagnose failures. The CLI must also be installed.
+
 ---
 
 ## How It Works
@@ -121,7 +143,11 @@ sparse-ngram-search/
 
 ## Installation
 
-### Build from Source (recommended)
+### Prebuilt Binaries
+
+Tagged releases provide platform-specific `sngs` archives and SHA256 checksums on the [Releases page](https://github.com/nano-harness/sparse-ngram-search/releases). Download the archive for your OS and architecture, unpack it, and place `sngs` on your `PATH`. Release assets are built by [`release.yml`](.github/workflows/release.yml) for tags matching `v*`.
+
+### Build from Source
 
 Requires **Rust 1.75+** (edition 2021).
 
@@ -137,11 +163,7 @@ install -m 755 ./target/release/sngs ~/.local/bin/sngs
 
 Ensure `~/.local/bin` is on your `PATH`.
 
----
-
-## Skill Installation
-
-The `sngs-helper` skill is available locally at [`sngs-helper/SKILL.md`](sngs-helper/SKILL.md). Include it in your AI workspace or load it according to your assistant's documentation.
+For agents other than OpenClaw, the skill is available locally at [`sngs-helper/SKILL.md`](sngs-helper/SKILL.md).
 
 ---
 

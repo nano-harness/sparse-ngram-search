@@ -10,6 +10,28 @@
 - 为 AI agent 提供快速、可 JSON 解析的代码搜索能力；
 - 对同一工作区反复执行字面量或正则搜索，避免每次全量扫描。
 
+一次性搜索可以继续使用 [`rg`](https://github.com/BurntSushi/ripgrep)；需要反复搜索同一仓库并复用 Git 感知索引时，`sngs` 更能发挥价值。
+
+## 快速开始
+
+安装[预编译版本](https://github.com/nano-harness/sparse-ngram-search/releases)或[从源码编译](#安装)，然后运行：
+
+```bash
+# 首次搜索时构建索引，并输出便于 Agent 处理的 JSON。
+sngs search --auto-init --json "ConnectionPool"
+
+# 显示匹配行及上下文。
+sngs search --grep -C 2 "TODO"
+```
+
+## OpenClaw Skill
+
+```bash
+clawhub install @albert-lv/sngs-helper
+```
+
+[sngs-helper Skill](https://clawhub.ai/albert-lv/sngs-helper) 指导 Agent 初始化索引、执行搜索、处理结果时效性并诊断故障；仍需单独安装 CLI。
+
 ---
 
 ## 工作原理
@@ -99,7 +121,11 @@ sparse-ngram-search/
 
 ## 安装
 
-### 源码编译（推荐）
+### 预编译二进制
+
+带标签的 Release 会在 [Releases 页面](https://github.com/nano-harness/sparse-ngram-search/releases)提供各平台的 `sngs` 压缩包和 SHA256 校验文件。下载匹配操作系统与架构的压缩包，解压后将 `sngs` 放入 `PATH`。标签匹配 `v*` 时，由 [`release.yml`](.github/workflows/release.yml) 构建发布文件。
+
+### 源码编译
 
 需要 **Rust 1.75+**（edition 2021）。
 
@@ -115,11 +141,7 @@ install -m 755 ./target/release/sngs ~/.local/bin/sngs
 
 请确保 `~/.local/bin` 已加入 `PATH`。
 
----
-
-## Skill 安装
-
-`sngs-helper` Skill 位于本地 [`sngs-helper/SKILL.md`](sngs-helper/SKILL.md)。请根据 AI 助手文档将其包含到工作区或作为指令集加载。
+对于 OpenClaw 以外的 Agent，可使用本地 [`sngs-helper/SKILL.md`](sngs-helper/SKILL.md)。
 
 ---
 
