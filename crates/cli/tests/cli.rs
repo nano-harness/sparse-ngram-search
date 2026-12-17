@@ -309,6 +309,82 @@ fn cli_non_git_sync_replaces_complete_snapshot() {
         .stdout("[]\n");
 }
 
+#[test]
+fn cli_non_git_sync_preserves_no_ignore_policy() {
+    let tmp = setup_dir(&[
+        (".ignore", "ignored.rs\n"),
+        ("visible.rs", "fn no_ignore_sync_marker() {}\n"),
+        ("ignored.rs", "fn no_ignore_sync_marker() {}\n"),
+    ]);
+    let cache = TempDir::new().unwrap();
+    let path = tmp.path().to_str().unwrap();
+    external_sngs(cache.path(), false)
+        .args(["init", "--no-ignore", "--path", path])
+        .assert()
+        .success();
+
+    for sync_count in 0..3 {
+        if sync_count > 0 {
+            external_sngs(cache.path(), false)
+                .args(["sync", "--path", path])
+                .assert()
+                .success();
+        }
+        external_sngs(cache.path(), false)
+            .args(["search", "no_ignore_sync_marker", "-l", "--path", path])
+            .assert()
+            .success()
+            .stdout("ignored.rs\nvisible.rs\n");
+    }
+
+    let store = fs::read_dir(cache.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join(".sngi-store");
+    let state: serde_json::Value =
+        serde_json::from_slice(&fs::read(store.join("state.json")).unwrap()).unwrap();
+    assert_eq!(state["no_ignore"], true);
+}
+
+#[test]
+fn cli_non_git_legacy_state_defaults_to_honoring_ignore_rules() {
+    let tmp = setup_dir(&[
+        (".ignore", "ignored.rs\n"),
+        ("visible.rs", "fn legacy_ignore_marker() {}\n"),
+        ("ignored.rs", "fn legacy_ignore_marker() {}\n"),
+    ]);
+    let path = tmp.path().to_str().unwrap();
+    sngs()
+        .env("SNGS_NO_STATS", "1")
+        .env_remove("SNGS_INDEX_DIR")
+        .args(["init", "--path", path])
+        .assert()
+        .success();
+
+    let state_path = tmp.path().join(".sngi-store/state.json");
+    let mut state: serde_json::Value =
+        serde_json::from_slice(&fs::read(&state_path).unwrap()).unwrap();
+    assert!(state.as_object_mut().unwrap().remove("no_ignore").is_some());
+    fs::write(&state_path, serde_json::to_vec_pretty(&state).unwrap()).unwrap();
+
+    sngs()
+        .env("SNGS_NO_STATS", "1")
+        .env_remove("SNGS_INDEX_DIR")
+        .args(["sync", "--path", path])
+        .assert()
+        .success();
+    sngs()
+        .env("SNGS_NO_STATS", "1")
+        .env_remove("SNGS_INDEX_DIR")
+        .args(["search", "legacy_ignore_marker", "-l", "--path", path])
+        .assert()
+        .success()
+        .stdout("visible.rs\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn cli_external_index_searches_readonly_git_repository() {
@@ -1026,6 +1102,46 @@ fn cli_search_json_output() {
     let parsed: serde_json::Value = serde_json::from_slice(&output).unwrap();
     assert_eq!(parsed[0]["path"], "json.rs");
     assert_eq!(parsed[0]["match_count"], 1);
+}
+
+#[test]
+fn cli_search_json_truncation_keeps_stdout_parseable() {
+    for git_repo in [false, true] {
+        let files = [
+            ("a.rs", "fn json_truncation_marker() {}\n"),
+            ("b.rs", "fn json_truncation_marker() {}\n"),
+        ];
+        let tmp = if git_repo {
+            setup_git_dir(&files)
+        } else {
+            setup_dir(&files)
+        };
+        let cache = TempDir::new().unwrap();
+        let path = tmp.path().to_str().unwrap();
+        external_sngs(cache.path(), false)
+            .args(["init", "--path", path])
+            .assert()
+            .success();
+
+        let assertion = external_sngs(cache.path(), false)
+            .args([
+                "search",
+                "json_truncation_marker",
+                "--json",
+                "-n",
+                "1",
+                "--path",
+                path,
+            ])
+            .assert()
+            .success();
+        let output = assertion.get_output();
+        let parsed: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .expect("entire stdout must be valid JSON when results are truncated");
+        assert_eq!(parsed.as_array().unwrap().len(), 1);
+        assert_eq!(parsed[0]["path"], "a.rs");
+        assert!(String::from_utf8_lossy(&output.stderr).contains("1 more results"));
+    }
 }
 
 #[test]

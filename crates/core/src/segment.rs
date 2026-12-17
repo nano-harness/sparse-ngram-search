@@ -17,7 +17,7 @@
 //!
 //! ```text
 //! .sngi-store/                            ← store_dir (IndexStorePaths root)
-//!   state.json                            – ManagerState (segment list + next_id)
+//!   state.json                            – ManagerState (segments, next_id, ignore policy)
 //!   config.json                           – store-level config (optional)
 //!   segments/
 //!     segment_0/
@@ -128,6 +128,9 @@ struct ManagerState {
     next_id: u64,
     /// Ordered list of segment records (oldest first).
     segments: Vec<SegmentRecord>,
+    /// Include ignored files when rebuilding a non-Git directory index.
+    #[serde(default)]
+    no_ignore: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -152,6 +155,8 @@ pub struct SegmentManager {
     store_dir: PathBuf,
     /// The next segment id to assign.
     next_id: u64,
+    /// Include ignored files when rebuilding a non-Git directory index.
+    no_ignore: bool,
     /// Path → list of (segment_id, file_id), used by `mark_deleted` to find
     /// every occurrence of a path.  Built lazily on first use: searches never
     /// consult it, so `open` skips the (expensive on large repos) build.
@@ -179,6 +184,7 @@ impl SegmentManager {
             path_index: None,
             store_dir: store_dir.to_path_buf(),
             next_id: 0,
+            no_ignore: false,
         };
         mgr.save_state()?;
         Ok(mgr)
@@ -237,6 +243,7 @@ impl SegmentManager {
             path_index: None,
             store_dir: store_dir.to_path_buf(),
             next_id: state.next_id,
+            no_ignore: state.no_ignore,
         })
     }
 
@@ -356,6 +363,7 @@ impl SegmentManager {
                 store_dir: self.store_dir.clone(),
                 next_id: id.checked_add(1).context("segment ID exhausted")?,
                 path_index: None,
+                no_ignore: self.no_ignore,
             };
             replacement.save_state()?;
             Ok(replacement)
@@ -738,6 +746,16 @@ impl SegmentManager {
         &self.store_dir
     }
 
+    /// Whether full directory rebuilds include ignored files.
+    pub fn no_ignore(&self) -> bool {
+        self.no_ignore
+    }
+
+    /// Set the ignore policy persisted with the next segment-state update.
+    pub fn set_no_ignore(&mut self, no_ignore: bool) {
+        self.no_ignore = no_ignore;
+    }
+
     /// Read-only reference to the segment deletions tracker.
     ///
     /// Useful for code that needs to check deletion status without going
@@ -824,6 +842,7 @@ impl SegmentManager {
                     commit_range: s.commit_range.clone(),
                 })
                 .collect(),
+            no_ignore: self.no_ignore,
         };
         let json =
             serde_json::to_string_pretty(&state).context("serialize SegmentManager state")?;

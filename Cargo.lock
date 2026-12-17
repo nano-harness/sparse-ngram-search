@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "freq-gen"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -1046,7 +1046,7 @@ checksum = "d0d5d4b1981b8bbbb7aed204cae5726d683d5d6ac7e74ec54122ea28f315e7c8"
 
 [[package]]
 name = "sngs"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -1065,7 +1065,7 @@ dependencies = [
 
 [[package]]
 name = "sparse-ngram-bench"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "sparse-ngram-core",
@@ -1074,7 +1074,7 @@ dependencies = [
 
 [[package]]
 name = "sparse-ngram-core"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "byteorder",
@@ -1094,7 +1094,7 @@ dependencies = [
 
 [[package]]
 name = "sparse-ngram-git"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "anyhow",
  "git2",

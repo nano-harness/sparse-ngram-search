@@ -340,6 +340,7 @@ fn cmd_init(root: &Path, no_ignore: bool, progress: &mut dyn std::io::Write) -> 
 
     // Create SegmentManager and add the initial segment
     let mut mgr = SegmentManager::create(&store.root)?;
+    mgr.set_no_ignore(no_ignore);
     mgr.add_segment(builder, None, SegmentLevel::L3)?;
 
     writeln!(
@@ -398,6 +399,7 @@ fn cmd_rebuild(root: &Path, no_ignore: bool) -> Result<()> {
     }
 
     let mut mgr = SegmentManager::create(&new_store)?;
+    mgr.set_no_ignore(no_ignore);
     mgr.add_segment(builder, None, SegmentLevel::L3)?;
 
     // Swap: remove old, rename new
@@ -477,7 +479,7 @@ fn cmd_sync(root: &Path) -> Result<()> {
     // For now, do a full rebuild (same as before)
     // TODO: Implement incremental sync for non-git directories
     let mut builder = IndexBuilder::with_default_weights();
-    collect_files_into_builder(&root, false, &mut builder)?;
+    collect_files_into_builder(&root, mgr.no_ignore(), &mut builder)?;
 
     // Publish a complete replacement before retiring the old segments. A build
     // or manifest write failure must leave the last valid index searchable.
@@ -681,10 +683,17 @@ fn cmd_search(
     );
 
     if max_results > 0 && total > max_results {
-        println!(
-            "… {} more results (use -n 0 to show all)",
-            total - max_results
-        );
+        if json {
+            eprintln!(
+                "… {} more results (use -n 0 to show all)",
+                total - max_results
+            );
+        } else {
+            println!(
+                "… {} more results (use -n 0 to show all)",
+                total - max_results
+            );
+        }
     }
 
     eprintln!(
@@ -764,10 +773,17 @@ fn cmd_search_git(
         &content_cache,
     );
     if max_results > 0 && total > max_results {
-        println!(
-            "… {} more results (use -n 0 to show all)",
-            total - max_results
-        );
+        if json {
+            eprintln!(
+                "… {} more results (use -n 0 to show all)",
+                total - max_results
+            );
+        } else {
+            println!(
+                "… {} more results (use -n 0 to show all)",
+                total - max_results
+            );
+        }
     }
     let elapsed = start.elapsed();
     eprintln!(
